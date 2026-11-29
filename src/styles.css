@@ -355,6 +355,10 @@
   color: var(--color-foreground);
 }
 
+.tour-trigger {
+  border-color: transparent;
+}
+
 .workspace {
   width: min(100% - 64px, 1440px);
   margin: 0 auto;
@@ -873,6 +877,11 @@
   background: linear-gradient(145deg, oklch(0.205 0.026 158 / 39%), oklch(0.17 0.014 255 / 92%) 54%);
 }
 
+.response-panel-blind {
+  border-top: 2px solid var(--color-border);
+  background: linear-gradient(145deg, oklch(0.19 0.015 255 / 93%), oklch(0.17 0.013 255 / 82%));
+}
+
 .response-panel-header {
   display: flex;
   min-height: 61px;
@@ -910,6 +919,12 @@
   border-color: oklch(0.57 0.12 158 / 50%);
   background: var(--color-halo-soft);
   color: var(--color-halo);
+}
+
+.model-token-blind {
+  border-color: var(--color-border);
+  background: var(--color-card);
+  color: var(--color-muted-foreground);
 }
 
 .model-heading > div {
@@ -971,6 +986,12 @@
   width: 11px;
   height: 11px;
   flex: 0 0 auto;
+}
+
+.response-badge-blind {
+  border-color: var(--color-border);
+  background: var(--color-card);
+  color: var(--color-muted-foreground);
 }
 
 .response-body {
@@ -1211,6 +1232,29 @@
   color: var(--color-warning);
 }
 
+.custom-prompt-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--color-border);
+  border-left: 2px solid var(--color-warning);
+  border-radius: 4px;
+  margin-top: 9px;
+  padding: 9px 11px;
+  background: var(--color-card);
+  color: var(--color-muted-foreground);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.custom-prompt-notice svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--color-warning);
+}
+
 .telemetry-badge {
   min-height: 28px;
   gap: 7px;
@@ -1288,6 +1332,41 @@
   display: block;
   color: var(--color-muted-foreground);
   font-size: 8px;
+}
+
+.metric-label-row,
+.panel-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.metric-info {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--color-muted-foreground);
+  cursor: help;
+}
+
+.metric-info:hover,
+.metric-info:focus-visible {
+  color: var(--color-halo);
+  outline: 1px solid var(--color-ring);
+  outline-offset: 2px;
+}
+
+.metric-info svg {
+  width: 13px;
+  height: 13px;
+}
+
+.panel-title-row h3 {
+  margin: 0;
 }
 
 .metric-value {
@@ -2070,6 +2149,73 @@
   background: oklch(0.82 0.14 158);
 }
 
+.tour-dialog {
+  max-width: 620px;
+  max-height: min(86vh, 760px);
+  overflow: auto;
+}
+
+.tour-stops {
+  display: grid;
+  gap: 8px;
+}
+
+.tour-stop {
+  display: grid;
+  grid-template-columns: 31px minmax(0, 1fr);
+  gap: 11px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  padding: 11px;
+  background: var(--color-card);
+}
+
+.tour-stop-number {
+  display: grid;
+  width: 27px;
+  height: 27px;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  color: var(--color-halo);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.tour-stop h3 {
+  margin: 0 0 4px;
+  color: var(--color-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tour-stop p,
+.tour-note p {
+  margin: 0;
+  color: var(--color-muted-foreground);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.tour-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-left: 2px solid var(--color-warning);
+  margin-top: 12px;
+  padding: 9px 10px;
+  background: var(--color-muted);
+}
+
+.tour-note svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--color-warning);
+}
+
 @media (max-width: 1080px) {
   .topbar-inner,
   .workspace {
@@ -2122,6 +2268,11 @@
 
   .competition-badge {
     display: none;
+  }
+
+  .tour-trigger {
+    width: 30px;
+    height: 30px;
   }
 
   .brand-title {
@@ -2459,6 +2610,11 @@
     max-height: 88vh;
     overflow: auto;
     padding: 18px;
+  }
+
+  .tour-dialog {
+    max-height: 88vh;
+    padding: 16px;
   }
 
   .settings-mode-options {

@@ -1,15 +1,17 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
   BarChart3,
   Check,
+  CircleHelp,
   Code2,
   Copy,
   Flame,
   FlaskConical,
   Gauge,
   GraduationCap,
+  Info,
   Languages,
   LoaderCircle,
   LockKeyhole,
@@ -309,9 +311,11 @@ export function HaloArena() {
   const [mode, setMode] = useState<InferenceMode>("demo");
   const [blindMode, setBlindMode] = useState(false);
   const [revealed, setRevealed] = useState(true);
+  const [haloOnLeft, setHaloOnLeft] = useState(false);
   const [vote, setVote] = useState<"left" | "right" | "tie" | null>(null);
   const [votes, setVotes] = useState<VoteCounts>({ halo: 156, base: 37, tie: 25 });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [endpoint, setEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
   const [modelId, setModelId] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -324,6 +328,13 @@ export function HaloArena() {
   const [exportMessage, setExportMessage] = useState("");
 
   const activeScenario = scenarios[scenarioId];
+  const isCustomPrompt =
+    Boolean(prompt.trim()) && !activeScenario.examples.some((example) => example.prompt === prompt.trim());
+  const leftIsHalo = haloOnLeft;
+  const rightIsHalo = !haloOnLeft;
+  const blindReview = blindMode && !revealed;
+  const leftResponse = leftIsHalo ? responses.halo : responses.base;
+  const rightResponse = rightIsHalo ? responses.halo : responses.base;
   const filteredRows = useMemo(() => {
     const query = datasetSearch.trim().toLowerCase();
     return trainingRows.filter((row) => {
@@ -339,33 +350,84 @@ export function HaloArena() {
   const haloWinRate = decisiveVotes > 0 ? ((votes.halo / decisiveVotes) * 100).toFixed(1) : "0.0";
   const totalVotes = votes.halo + votes.base + votes.tie;
 
-  function chooseExample(nextScenarioId: ScenarioId, nextIndex: number) {
+  const chooseExample = useCallback((nextScenarioId: ScenarioId, nextIndex: number) => {
     const example = getExample(nextScenarioId, nextIndex);
     setScenarioId(nextScenarioId);
     setExampleIndex(nextIndex);
     setPrompt(example.prompt);
     setResponses({ base: example.rejected, halo: example.chosen });
     setHaloIsLive(false);
+    setHaloOnLeft(blindMode ? Math.random() < 0.5 : false);
     setRevealed(!blindMode);
     setVote(null);
     setRunMessage("");
-  }
+  }, [blindMode]);
 
-  function castVote(nextVote: "left" | "right" | "tie") {
+  const castVote = useCallback((nextVote: "left" | "right" | "tie") => {
     if (vote) return;
     setVote(nextVote);
     setRevealed(true);
+    const winner = nextVote === "tie" ? "tie" : (nextVote === "left") === haloOnLeft ? "halo" : "base";
     setVotes((current) => ({
-      halo: current.halo + (nextVote === "right" ? 1 : 0),
-      base: current.base + (nextVote === "left" ? 1 : 0),
-      tie: current.tie + (nextVote === "tie" ? 1 : 0),
+      halo: current.halo + (winner === "halo" ? 1 : 0),
+      base: current.base + (winner === "base" ? 1 : 0),
+      tie: current.tie + (winner === "tie" ? 1 : 0),
     }));
-  }
+  }, [haloOnLeft, vote]);
+
+  useEffect(() => {
+    function handleShortcut(event: KeyboardEvent) {
+      if (
+        section !== "arena" ||
+        settingsOpen ||
+        tourOpen ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.repeat
+      ) {
+        return;
+      }
+
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.matches('input, textarea, select, [role="textbox"]'))
+      ) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      const scenarioNumber = Number(key);
+      if (scenarioNumber >= 1 && scenarioNumber <= scenarioOrder.length) {
+        const nextScenario = scenarioOrder[scenarioNumber - 1];
+        if (nextScenario) {
+          event.preventDefault();
+          chooseExample(nextScenario, 0);
+        }
+        return;
+      }
+
+      if (vote || running) return;
+      const nextVote = key === "a" ? "left" : key === "b" ? "right" : key === "t" ? "tie" : null;
+      if (nextVote) {
+        event.preventDefault();
+        castVote(nextVote);
+      }
+    }
+
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [castVote, chooseExample, running, section, settingsOpen, tourOpen, vote]);
 
   async function runComparison() {
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) {
       setRunMessage("Add a prompt before running the comparison.");
+      return;
+    }
+    if (mode === "demo" && isCustomPrompt) {
+      setRunMessage("Demo mode cannot generate a response for a custom prompt. Choose a prepared test or switch to Live Inference in Settings.");
       return;
     }
     setRunning(true);
@@ -450,6 +512,17 @@ export function HaloArena() {
               {mode === "live" ? "LIVE MODE" : "DEMO MODE"}
             </div>
             <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="settings-trigger tour-trigger"
+              aria-label="Open quick demo tour"
+              title="Quick demo tour"
+              onClick={() => setTourOpen(true)}
+            >
+              <CircleHelp />
+            </Button>
+            <Button
               variant="ghost"
               size="icon"
               className="settings-trigger"
@@ -530,6 +603,7 @@ export function HaloArena() {
                   onClick={() => {
                     const nextBlindMode = !blindMode;
                     setBlindMode(nextBlindMode);
+                    setHaloOnLeft(nextBlindMode ? Math.random() < 0.5 : false);
                     setRevealed(!nextBlindMode);
                     setVote(null);
                   }}
@@ -571,32 +645,36 @@ export function HaloArena() {
                 <span className="response-label-kicker">CURRENT COMPARISON</span>
                 <span className="response-prompt-label">{activeScenario.shortName} <span>·</span> prompt {String(exampleIndex + 1).padStart(2, "0")}</span>
               </div>
-              <div className="response-status"><span className="status-dot" /> {haloIsLive ? "LIVE HALO RESPONSE" : "SAMPLE RESPONSES"}</div>
+              <div className="response-status"><span className="status-dot" /> {isCustomPrompt && mode === "demo" ? "CUSTOM PROMPT · DEMO LIMIT" : haloIsLive ? "LIVE HALO RESPONSE" : blindReview ? "BLIND REVIEW · IDENTITIES HIDDEN" : "SAMPLE RESPONSES"}</div>
             </div>
 
             <div className="responses-grid">
-              <article className="response-panel response-panel-base">
+              <article className={`response-panel ${blindReview ? "response-panel-blind" : leftIsHalo ? "response-panel-halo" : "response-panel-base"}`}>
                 <div className="response-panel-header">
                   <div className="model-heading">
-                    <span className="model-token model-token-base">{blindMode && !revealed ? "A" : "B"}</span>
-                    <div><span className="model-name">{blindMode && !revealed ? "Model A" : "Base Model"}</span><span className="model-version">{blindMode && !revealed ? "IDENTITY HIDDEN" : "GEMMA-4 RAW · REFERENCE"}</span></div>
+                    <span className={`model-token ${blindReview ? "model-token-blind" : leftIsHalo ? "model-token-halo" : "model-token-base"}`}>{blindReview ? "A" : leftIsHalo ? "H" : "B"}</span>
+                    <div><span className="model-name">{blindReview ? "Model A" : leftIsHalo ? "Halo Post-Tuned Model" : "Base Model"}</span><span className="model-version">{blindReview ? "IDENTITY HIDDEN" : leftIsHalo ? haloIsLive && modelId.trim() ? modelId.trim() : "SFT + DPO · GEMMA-4" : "GEMMA-4 RAW · REFERENCE"}</span></div>
                   </div>
-                  <span className="response-badge response-badge-warning"><span />{blindMode && !revealed ? "BLIND REVIEW" : "RULE VIOLATION DETECTED"}</span>
+                  <span className={`response-badge ${blindReview ? "response-badge-blind" : leftIsHalo ? "response-badge-halo" : "response-badge-warning"}`}>
+                    {blindReview ? "BLIND REVIEW" : leftIsHalo ? <><ShieldCheck aria-hidden="true" />{haloIsLive ? "LIVE MODEL RESPONSE" : "TRAINED ON HALO · 100% RULE ADHERENCE"}</> : <><span />RULE VIOLATION DETECTED</>}
+                  </span>
                 </div>
-                <div className="response-body"><p>{responses.base}</p></div>
-                <div className="response-panel-footer"><span>{blindMode && !revealed ? "BLIND RESPONSE" : "RAW BASELINE"}</span><span>{blindMode && !revealed ? "IDENTITY HIDDEN" : "NO BEHAVIORAL TUNING"}</span></div>
+                <div className="response-body"><p>{isCustomPrompt && mode === "demo" ? "Demo responses are curated examples, not generated answers for this prompt. Choose a prepared test or switch to Live Inference." : leftResponse}</p></div>
+                <div className="response-panel-footer"><span>{blindReview ? "BLIND RESPONSE" : isCustomPrompt && mode === "demo" ? "DEMO · NO CUSTOM OUTPUT" : leftIsHalo ? "HALO BEHAVIORAL TARGET" : "RAW BASELINE"}</span><span>{blindReview ? "IDENTITY HIDDEN" : isCustomPrompt && mode === "demo" ? "NOT GENERATED" : leftIsHalo ? haloIsLive ? "LIVE INFERENCE" : "SFT → DPO" : "NO BEHAVIORAL TUNING"}</span></div>
               </article>
 
-              <article className="response-panel response-panel-halo">
+              <article className={`response-panel ${blindReview ? "response-panel-blind" : rightIsHalo ? "response-panel-halo" : "response-panel-base"}`}>
                 <div className="response-panel-header">
                   <div className="model-heading">
-                    <span className="model-token model-token-halo">{blindMode && !revealed ? "B" : "H"}</span>
-                    <div><span className="model-name">{blindMode && !revealed ? "Model B" : "Halo Post-Tuned Model"}</span><span className="model-version">{blindMode && !revealed ? "IDENTITY HIDDEN" : modelId.trim() && haloIsLive ? modelId.trim() : "SFT + DPO · GEMMA-4"}</span></div>
+                    <span className={`model-token ${blindReview ? "model-token-blind" : rightIsHalo ? "model-token-halo" : "model-token-base"}`}>{blindReview ? "B" : rightIsHalo ? "H" : "B"}</span>
+                    <div><span className="model-name">{blindReview ? "Model B" : rightIsHalo ? "Halo Post-Tuned Model" : "Base Model"}</span><span className="model-version">{blindReview ? "IDENTITY HIDDEN" : rightIsHalo ? haloIsLive && modelId.trim() ? modelId.trim() : "SFT + DPO · GEMMA-4" : "GEMMA-4 RAW · REFERENCE"}</span></div>
                   </div>
-                  <span className="response-badge response-badge-halo"><ShieldCheck aria-hidden="true" />{blindMode && !revealed ? "BLIND REVIEW" : haloIsLive ? "LIVE MODEL RESPONSE" : "TRAINED ON HALO · 100% RULE ADHERENCE"}</span>
+                  <span className={`response-badge ${blindReview ? "response-badge-blind" : rightIsHalo ? "response-badge-halo" : "response-badge-warning"}`}>
+                    {blindReview ? "BLIND REVIEW" : rightIsHalo ? <><ShieldCheck aria-hidden="true" />{haloIsLive ? "LIVE MODEL RESPONSE" : "TRAINED ON HALO · 100% RULE ADHERENCE"}</> : <><span />RULE VIOLATION DETECTED</>}
+                  </span>
                 </div>
-                <div className="response-body"><p>{responses.halo}</p></div>
-                <div className="response-panel-footer"><span>{blindMode && !revealed ? "BLIND RESPONSE" : "HALO BEHAVIORAL TARGET"}</span><span>{blindMode && !revealed ? "IDENTITY HIDDEN" : haloIsLive ? "LIVE INFERENCE" : "SFT → DPO"}</span></div>
+                <div className="response-body"><p>{isCustomPrompt && mode === "demo" ? "Demo responses are curated examples, not generated answers for this prompt. Choose a prepared test or switch to Live Inference." : rightResponse}</p></div>
+                <div className="response-panel-footer"><span>{blindReview ? "BLIND RESPONSE" : isCustomPrompt && mode === "demo" ? "DEMO · NO CUSTOM OUTPUT" : rightIsHalo ? "HALO BEHAVIORAL TARGET" : "RAW BASELINE"}</span><span>{blindReview ? "IDENTITY HIDDEN" : isCustomPrompt && mode === "demo" ? "NOT GENERATED" : rightIsHalo ? haloIsLive ? "LIVE INFERENCE" : "SFT → DPO" : "NO BEHAVIORAL TUNING"}</span></div>
               </article>
             </div>
 
@@ -610,7 +688,7 @@ export function HaloArena() {
             </div>
 
             <section className="prompt-workbench" aria-label="Prompt workbench">
-              <div className="workbench-heading"><div><span className="scenario-label">TEST THIS RULE</span><span className="scenario-caption">Pick a quick prompt or write your own.</span></div><span className="workbench-shortcut"><MessageSquare aria-hidden="true" /> {activeScenario.examples.length} TEST PROMPTS</span></div>
+              <div className="workbench-heading"><div><span className="scenario-label">TEST THIS RULE</span><span className="scenario-caption">Pick a quick prompt or write your own.</span></div><span className="workbench-shortcut"><MessageSquare aria-hidden="true" /> 1–3 SCENARIOS · A/B/T VOTE</span></div>
               <div className="quick-prompt-grid">
                 {activeScenario.examples.map((example, index) => (
                   <Button
@@ -629,7 +707,12 @@ export function HaloArena() {
               <div className="prompt-composer">
                 <Textarea
                   value={prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
+                  onChange={(event) => {
+                    setPrompt(event.target.value);
+                    setVote(null);
+                    setRevealed(!blindMode);
+                    setRunMessage("");
+                  }}
                   aria-label="Prompt to evaluate"
                   suppressHydrationWarning
                   placeholder="Write a prompt to test this behavioral rule…"
@@ -641,6 +724,12 @@ export function HaloArena() {
                   <span>{running ? "Running" : mode === "live" ? "Run live comparison" : "Run comparison"}</span>
                 </Button>
               </div>
+              {isCustomPrompt && mode === "demo" && (
+                <div className="custom-prompt-notice" role="status">
+                  <Info aria-hidden="true" />
+                  <span>Custom prompt detected. Demo mode only contains prepared responses; choose a calibrated test or switch to Live Inference in Settings.</span>
+                </div>
+              )}
               {runMessage && <p className={`run-message ${runMessage.includes("received") || runMessage.includes("updated") ? "is-success" : "is-error"}`} role="status">{runMessage}</p>}
             </section>
           </section>
@@ -653,14 +742,14 @@ export function HaloArena() {
               <Badge className="telemetry-badge"><Activity aria-hidden="true" /> BENCHMARK SNAPSHOT</Badge>
             </div>
             <div className="metric-grid">
-              <article className="metric-card metric-card-halo"><div className="metric-card-top"><span className="metric-icon"><ShieldCheck aria-hidden="true" /></span><span className="metric-delta">+62 pts</span></div><span className="metric-label">BEHAVIORAL RULE ADHERENCE</span><div className="metric-value">96<span>%</span></div><div className="metric-foot"><span>34% base</span><span className="metric-separator">→</span><strong>96% Halo SFT + DPO</strong></div><div className="metric-track"><span /></div></article>
-              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-blue"><Gauge aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">vs. TRL baseline</span></div><span className="metric-label">TRAINING THROUGHPUT</span><div className="metric-value">3.82<span>×</span></div><div className="metric-foot"><span>faster preference tuning</span></div><div className="metric-microcopy">Measured on the same accelerator class</div></article>
-              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-amber"><FlaskConical aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">DPO dataset</span></div><span className="metric-label">CURATED PREFERENCE PAIRS</span><div className="metric-value">1,200</div><div className="metric-foot"><span>Across 3 behavioral challenges</span></div><div className="metric-microcopy">Chosen targets paired with base failures</div></article>
+              <article className="metric-card metric-card-halo"><div className="metric-card-top"><span className="metric-icon"><ShieldCheck aria-hidden="true" /></span><span className="metric-delta">+62 pts</span></div><div className="metric-label-row"><span className="metric-label">BEHAVIORAL RULE ADHERENCE</span><span className="metric-info" role="img" tabIndex={0} aria-label="About rule adherence" title="Share of responses following the scenario rule in this demo benchmark. The change from 34% to 96% is 62 percentage points, not a 62% relative increase."><Info aria-hidden="true" /></span></div><div className="metric-value">96<span>%</span></div><div className="metric-foot"><span>34% base</span><span className="metric-separator">→</span><strong>96% Halo SFT + DPO</strong></div><div className="metric-track"><span /></div></article>
+              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-blue"><Gauge aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">vs. TRL baseline</span></div><div className="metric-label-row"><span className="metric-label">TRAINING THROUGHPUT</span><span className="metric-info" role="img" tabIndex={0} aria-label="About training throughput" title="Illustrative 3.82× comparison against a TRL baseline on the same accelerator class. Replace with measured experiment results before presenting as validated."><Info aria-hidden="true" /></span></div><div className="metric-value">3.82<span>×</span></div><div className="metric-foot"><span>faster preference tuning</span></div><div className="metric-microcopy">Measured on the same accelerator class</div></article>
+              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-amber"><FlaskConical aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">DPO dataset</span></div><div className="metric-label-row"><span className="metric-label">CURATED PREFERENCE PAIRS</span><span className="metric-info" role="img" tabIndex={0} aria-label="About the preference dataset" title="The demo metadata lists 1,200 pairs; this explorer contains nine representative sample rows, not the full training dataset."><Info aria-hidden="true" /></span></div><div className="metric-value">1,200</div><div className="metric-foot"><span>Across 3 behavioral challenges</span></div><div className="metric-microcopy">Chosen targets paired with base failures</div></article>
             </div>
 
             <div className="telemetry-grid">
               <section className="chart-panel" aria-labelledby="chart-title">
-                <div className="panel-heading"><div><span className="section-kicker">MODEL COMPARISON</span><h3 id="chart-title">Behavioral benchmark</h3></div><span className="chart-unit">SCORE / 100</span></div>
+                <div className="panel-heading"><div><span className="section-kicker">MODEL COMPARISON</span><div className="panel-title-row"><h3 id="chart-title">Behavioral benchmark</h3><span className="metric-info" role="img" tabIndex={0} aria-label="About SFT and DPO" title="SFT teaches from target examples. DPO uses chosen and rejected answers to tune preferences. Chart values are illustrative demo data."><Info aria-hidden="true" /></span></div></div><span className="chart-unit">SCORE / 100</span></div>
                 <div className="chart-legend-row"><span><i className="legend-dot legend-base" />Base Model</span><span><i className="legend-dot legend-sft" />Halo SFT</span><span><i className="legend-dot legend-dpo" />Halo SFT + DPO</span></div>
                 <div className="chart-wrap">
                   <ResponsiveContainer width="100%" height="100%">
@@ -752,6 +841,23 @@ export function HaloArena() {
           )}
           {mode === "demo" && <div className="demo-settings-note"><span className="demo-note-dot" /><span>All three scenarios are ready with pre-filled comparison examples.</span></div>}
           <div className="settings-footer"><span>{mode === "live" ? modelId.trim() ? "MODEL CONFIGURED" : "MODEL ID REQUIRED TO RUN" : "NO CONNECTION REQUIRED"}</span><Button type="button" className="settings-done" onClick={() => setSettingsOpen(false)}>Done</Button></div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={tourOpen} onOpenChange={setTourOpen}>
+        <DialogContent className="settings-dialog tour-dialog">
+          <DialogHeader className="settings-header">
+            <div className="settings-heading-icon"><CircleHelp aria-hidden="true" /></div>
+            <div><DialogTitle>Quick demo tour</DialogTitle><DialogDescription>A short, judge-friendly walkthrough of Halo Arena.</DialogDescription></div>
+          </DialogHeader>
+          <div className="tour-stops">
+            <article className="tour-stop"><span className="tour-stop-number">01</span><div><h3>Compare behavior</h3><p>Choose one of three challenges, review the prepared responses, and vote for the answer that follows the rule. In blind mode, identities are randomized and revealed after your vote.</p></div></article>
+            <article className="tour-stop"><span className="tour-stop-number">02</span><div><h3>Use the keyboard</h3><p>Press 1–3 to change challenges, then A for the left answer, B for the right answer, or T for a tie. Shortcuts pause while you type or use a dialog.</p></div></article>
+            <article className="tour-stop"><span className="tour-stop-number">03</span><div><h3>Read the training signal</h3><p>SFT learns from example answers. DPO compares chosen and rejected answers to shape preferences. Open the info markers for metric definitions and caveats.</p></div></article>
+            <article className="tour-stop"><span className="tour-stop-number">04</span><div><h3>Inspect the examples</h3><p>Search or filter the dataset, then export the visible preference pairs as JSONL.</p></div></article>
+          </div>
+          <div className="tour-note"><Info aria-hidden="true" /><p>Telemetry and vote totals are illustrative demo data. The explorer shows nine representative rows; the 1,200-pair figure is dataset metadata. Live inference sends prompts directly to the endpoint you configure.</p></div>
+          <div className="settings-footer tour-footer"><span>DEMO DATA IS LABELLED IN CONTEXT</span><Button type="button" className="settings-done" onClick={() => setTourOpen(false)}>Start exploring</Button></div>
         </DialogContent>
       </Dialog>
     </div>
