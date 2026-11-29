@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Halo Arena architecture
+
+- Keep the Halo Arena demo data and live inference flow on the client; user-entered endpoint credentials stay in browser memory and are sent only to the configured endpoint, never to server code or persistent storage.
