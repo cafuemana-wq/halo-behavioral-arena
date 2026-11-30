@@ -32,3 +32,4 @@ use the editor.
 ## Halo Arena architecture
 
 - Keep the Halo Arena demo data and live inference flow on the client; user-entered endpoint credentials stay in browser memory and are sent only to the configured endpoint, never to server code or persistent storage.
+- Keep behavioral scoring as a pure, browser-safe text-cue heuristic with focused tests so the interface can clearly distinguish diagnostics from model evaluation.

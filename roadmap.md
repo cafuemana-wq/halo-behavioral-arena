@@ -3,8 +3,12 @@
 - [x] Implement scenario comparisons, blind mode, quick prompts, voting, and model settings.
 - [x] Implement telemetry charts/config copy and searchable dataset/JSONL export.
 - [x] Verify routing, key interactions, mobile layout, and preview diagnostics.
-- [ ] Randomize model placement for each blind comparison and preserve identity mapping through voting.
-- [ ] Add keyboard shortcuts for votes (A/B/T) and challenge selection (1/2/3).
-- [ ] Detect custom prompts in demo mode and guide users toward calibrated examples or live inference.
-- [ ] Add a concise, accessible demo tour and explain telemetry metrics for judges.
+- [x] Randomize model placement for each blind comparison and preserve identity mapping through voting.
+- [x] Add keyboard shortcuts for votes (A/B/T) and challenge selection (1/2/3).
+- [x] Detect custom prompts in demo mode and guide users toward calibrated examples or live inference.
+- [x] Add a concise, accessible demo tour and explain telemetry metrics for judges.
+- [ ] Add transparent behavior-cue highlights and a rule-based scorecard that does not imply a real evaluator.
+- [ ] Add optional simulated demo streaming with clearly labelled synthetic latency and throughput.
+- [ ] Export a privacy-conscious audit report based on actual session votes and disclosed demo data.
+- [ ] Replace README template text with accurate architecture, DPO method, setup, and benchmark caveats.
 - [ ] Verify the new interaction flows, responsive layout, and preview diagnostics.

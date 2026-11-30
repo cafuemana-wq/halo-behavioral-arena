@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -49,8 +49,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { analyzeBehavior, type BehaviorScenarioId } from "@/lib/halo-evaluation";
 
-type ScenarioId = "negotiation" | "tutor" | "translator";
+type ScenarioId = BehaviorScenarioId;
 type SectionId = "arena" | "telemetry" | "dataset";
 type InferenceMode = "demo" | "live";
 type ScenarioExample = { prompt: string; chosen: string; rejected: string };
@@ -313,9 +314,15 @@ export function HaloArena() {
   const [revealed, setRevealed] = useState(true);
   const [haloOnLeft, setHaloOnLeft] = useState(false);
   const [vote, setVote] = useState<"left" | "right" | "tie" | null>(null);
-  const [votes, setVotes] = useState<VoteCounts>({ halo: 156, base: 37, tie: 25 });
+  const [votes, setVotes] = useState<VoteCounts>({ halo: 0, base: 0, tie: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
+  const [showBehaviorTags, setShowBehaviorTags] = useState(false);
+  const [showRubric, setShowRubric] = useState(false);
+  const [simulatedStreaming, setSimulatedStreaming] = useState(true);
+  const [streamActive, setStreamActive] = useState(false);
+  const [streamProgress, setStreamProgress] = useState(0);
+  const [streamMetrics, setStreamMetrics] = useState<{ ttftMs: number; tokensPerSecond: number } | null>(null);
   const [endpoint, setEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
   const [modelId, setModelId] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -326,6 +333,8 @@ export function HaloArena() {
   const [datasetCategory, setDatasetCategory] = useState<ScenarioId | "all">("all");
   const [datasetSearch, setDatasetSearch] = useState("");
   const [exportMessage, setExportMessage] = useState("");
+  const [reportMessage, setReportMessage] = useState("");
+  const streamTimerRef = useRef<number | null>(null);
 
   const activeScenario = scenarios[scenarioId];
   const isCustomPrompt =
@@ -347,10 +356,21 @@ export function HaloArena() {
   }, [datasetCategory, datasetSearch]);
 
   const decisiveVotes = votes.halo + votes.base;
-  const haloWinRate = decisiveVotes > 0 ? ((votes.halo / decisiveVotes) * 100).toFixed(1) : "0.0";
+  const haloWinRate = decisiveVotes > 0 ? ((votes.halo / decisiveVotes) * 100).toFixed(1) : "—";
   const totalVotes = votes.halo + votes.base + votes.tie;
+  const streamPreview = (text: string) =>
+    streamActive ? text.split(/\s+/).slice(0, streamProgress).join(" ") : text;
+  const displayedLeftResponse = streamPreview(leftResponse);
+  const displayedRightResponse = streamPreview(rightResponse);
+  const leftAnalysis = analyzeBehavior(scenarioId, displayedLeftResponse);
+  const rightAnalysis = analyzeBehavior(scenarioId, displayedRightResponse);
+  const hasResponseForPrompt = mode === "live" || !isCustomPrompt;
 
   const chooseExample = useCallback((nextScenarioId: ScenarioId, nextIndex: number) => {
+    if (streamTimerRef.current !== null) {
+      window.clearInterval(streamTimerRef.current);
+      streamTimerRef.current = null;
+    }
     const example = getExample(nextScenarioId, nextIndex);
     setScenarioId(nextScenarioId);
     setExampleIndex(nextIndex);
@@ -361,6 +381,9 @@ export function HaloArena() {
     setRevealed(!blindMode);
     setVote(null);
     setRunMessage("");
+    setStreamActive(false);
+    setStreamProgress(0);
+    setStreamMetrics(null);
   }, [blindMode]);
 
   const castVote = useCallback((nextVote: "left" | "right" | "tie") => {
@@ -420,6 +443,10 @@ export function HaloArena() {
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [castVote, chooseExample, running, section, settingsOpen, tourOpen, vote]);
 
+  useEffect(() => () => {
+    if (streamTimerRef.current !== null) window.clearInterval(streamTimerRef.current);
+  }, []);
+
   async function runComparison() {
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) {
@@ -433,6 +460,9 @@ export function HaloArena() {
     setRunning(true);
     setRunMessage("");
     setVote(null);
+    setStreamActive(false);
+    setStreamProgress(0);
+    setStreamMetrics(null);
     try {
       if (mode === "live") {
         if (!endpoint.trim() || !modelId.trim()) {
@@ -447,11 +477,45 @@ export function HaloArena() {
         });
         setResponses((current) => ({ ...current, halo }));
         setHaloIsLive(true);
-        setRunMessage(`Live response received from ${modelId.trim()}.`);
+        setRunMessage(`Live Halo response received from ${modelId.trim()}. Base remains a curated demo reference.`);
       } else {
-        setResponses(demoResponses(scenarioId));
+        const demo = demoResponses(scenarioId);
+        setResponses(demo);
         setHaloIsLive(false);
-        setRunMessage("Demo comparison updated.");
+        if (simulatedStreaming) {
+          setStreamActive(true);
+          const totalChunks = Math.max(
+            demo.base.split(/\s+/).length,
+            demo.halo.split(/\s+/).length,
+          );
+          await new Promise<void>((resolve) => {
+            window.setTimeout(() => {
+              setStreamMetrics({ ttftMs: 142, tokensPerSecond: 68 });
+              let emitted = 1;
+              setStreamProgress(emitted);
+              if (emitted >= totalChunks) {
+                setStreamActive(false);
+                resolve();
+                return;
+              }
+              streamTimerRef.current = window.setInterval(() => {
+                emitted += 1;
+                setStreamProgress(emitted);
+                if (emitted >= totalChunks) {
+                  if (streamTimerRef.current !== null) {
+                    window.clearInterval(streamTimerRef.current);
+                    streamTimerRef.current = null;
+                  }
+                  setStreamActive(false);
+                  resolve();
+                }
+              }, 1000 / 68);
+            }, 142);
+          });
+          setRunMessage("Curated demo responses streamed. Latency and token rate are simulated.");
+        } else {
+          setRunMessage("Curated demo responses loaded; no model inference was performed.");
+        }
       }
     } catch (error) {
       setRunMessage(error instanceof Error ? error.message : "The comparison could not be completed.");
@@ -487,6 +551,63 @@ export function HaloArena() {
     downloadLink.remove();
     URL.revokeObjectURL(url);
     setExportMessage(`Exported ${filteredRows.length} preference ${filteredRows.length === 1 ? "pair" : "pairs"}.`);
+  }
+
+  function exportAuditReport() {
+    const preferenceRate = decisiveVotes > 0 ? `${haloWinRate}%` : "Not available (no decisive votes in this session).";
+    const identityScores = blindReview
+      ? "Score details withheld while the current comparison is blind."
+      : [
+          "| Text-cue rubric dimension | Left response | Right response |",
+          "| --- | ---: | ---: |",
+          ...leftAnalysis.dimensions.map((dimension, index) => {
+            const rightDimension = rightAnalysis.dimensions[index];
+            return `| ${dimension.label} | ${dimension.score}/100 | ${rightDimension?.score ?? "—"}/100 |`;
+          }),
+        ].join("\n");
+    const report = [
+      "# Halo Arena — Session Audit Report",
+      "",
+      `Generated (UTC): ${new Date().toISOString()}`,
+      `Scenario: ${activeScenario.name}`,
+      `Inference mode: ${mode === "live" ? "Live endpoint" : "Curated demo"}`,
+      `Current Halo response: ${haloIsLive ? "Live inference" : "Curated demonstration"}`,
+      "",
+      "## Session preferences",
+      `- Halo preference rate among decisive votes: ${preferenceRate}`,
+      `- Halo wins: ${votes.halo}`,
+      `- Base-reference wins: ${votes.base}`,
+      `- Ties: ${votes.tie}`,
+      `- Total votes in this browser session: ${totalVotes}`,
+      "",
+      "## Current response signals",
+      "Scores below are deterministic text-cue heuristics, not an LLM judge, reward model, human review, or benchmark result.",
+      "",
+      identityScores,
+      "",
+      "## Illustrative training configuration",
+      "- Method: DPO",
+      "- Beta: 0.1",
+      "- Learning rate: 0.00005",
+      "- Batch size: 4; gradient accumulation: 8; epochs: 2",
+      "- The configuration is a UI example; no training run or benchmark is included in this repository.",
+      "",
+      "## Interpretation and privacy",
+      "- Demo answers and telemetry are illustrative; the base answer is a curated reference, not a measured raw-model response.",
+      "- Vote counts start at zero and reflect only this browser session; they are not persisted or aggregated.",
+      "- This report excludes the prompt, response text, endpoint URL, and API key.",
+      "- A live request is one sample and does not establish a benchmark or model win rate.",
+    ].join("\n");
+    const blob = new Blob([report], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const downloadLink = document.createElement("a");
+    downloadLink.href = url;
+    downloadLink.download = "halo-arena-audit-report.md";
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    downloadLink.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    setReportMessage("Audit report downloaded. Prompts, responses, and credentials were excluded.");
   }
 
   return (
@@ -569,16 +690,22 @@ export function HaloArena() {
                 <h2 id="arena-title">Live Comparison Arena</h2>
                 <p>One prompt, two behavioral contracts. Which answer earns your vote?</p>
               </div>
-              <div className="preference-summary">
-                <div className="preference-icon"><Trophy aria-hidden="true" /></div>
-                <div className="preference-copy">
-                  <span className="summary-label">HALO HUMAN PREFERENCE</span>
-                  <strong>{haloWinRate}<small>%</small></strong>
+              <div className="arena-summary-actions">
+                <div className="preference-summary">
+                  <div className="preference-icon"><Trophy aria-hidden="true" /></div>
+                  <div className="preference-copy">
+                    <span className="summary-label">SESSION HALO PREFERENCE</span>
+                    <strong>{haloWinRate}{decisiveVotes > 0 && <small>%</small>}</strong>
+                  </div>
+                  <div className="preference-detail">
+                    <span>{totalVotes.toLocaleString()} session votes</span>
+                    <span className="preference-trend"><span /> {votes.halo} Halo wins</span>
+                  </div>
                 </div>
-                <div className="preference-detail">
-                  <span>{totalVotes.toLocaleString()} votes</span>
-                  <span className="preference-trend"><span /> {votes.halo} Halo wins</span>
-                </div>
+                <Button type="button" className="report-button" onClick={exportAuditReport}>
+                  <ArrowDownToLine aria-hidden="true" /><span>Export audit report</span>
+                </Button>
+                {reportMessage && <span className="report-status" role="status">{reportMessage}</span>}
               </div>
             </div>
 
@@ -600,6 +727,7 @@ export function HaloArena() {
                   aria-checked={blindMode}
                   aria-label="Blind mode"
                   className={`blind-switch ${blindMode ? "is-checked" : ""}`}
+                  disabled={running}
                   onClick={() => {
                     const nextBlindMode = !blindMode;
                     setBlindMode(nextBlindMode);
@@ -625,6 +753,7 @@ export function HaloArena() {
                     key={id}
                     aria-pressed={scenarioId === id}
                     onClick={() => chooseExample(id, 0)}
+                    disabled={running}
                   >
                     <span className="scenario-choice-top"><span className="scenario-number">0{index + 1}</span><Icon aria-hidden="true" /></span>
                     <span className="scenario-choice-title">{item.name}</span>
@@ -637,7 +766,7 @@ export function HaloArena() {
             <div className="rule-ribbon">
               <div className="rule-icon"><Zap aria-hidden="true" /></div>
               <div className="rule-copy"><span>BEHAVIORAL RULE</span><p>{activeScenario.rule}</p></div>
-              <Badge className="rule-status">ENFORCED</Badge>
+              <Badge className="rule-status">RULE TARGET</Badge>
             </div>
 
             <div className="response-toolbar">
@@ -645,7 +774,15 @@ export function HaloArena() {
                 <span className="response-label-kicker">CURRENT COMPARISON</span>
                 <span className="response-prompt-label">{activeScenario.shortName} <span>·</span> prompt {String(exampleIndex + 1).padStart(2, "0")}</span>
               </div>
-              <div className="response-status"><span className="status-dot" /> {isCustomPrompt && mode === "demo" ? "CUSTOM PROMPT · DEMO LIMIT" : haloIsLive ? "LIVE HALO RESPONSE" : blindReview ? "BLIND REVIEW · IDENTITIES HIDDEN" : "SAMPLE RESPONSES"}</div>
+              <div className="response-toolbar-tools">
+                <div className="response-status"><span className="status-dot" /> {isCustomPrompt && mode === "demo" ? "CUSTOM PROMPT · DEMO LIMIT" : haloIsLive ? "LIVE HALO · CURATED BASE REFERENCE" : blindReview ? "BLIND REVIEW · IDENTITIES HIDDEN" : "CURATED DEMO RESPONSES"}</div>
+                <Button type="button" variant="outline" size="sm" className="behavior-toggle" aria-pressed={showBehaviorTags} onClick={() => setShowBehaviorTags((value) => !value)}>
+                  <Sparkles aria-hidden="true" /><span>Behavior tags</span>
+                </Button>
+                <Button type="button" variant="outline" size="sm" className="behavior-toggle" aria-pressed={showRubric} onClick={() => setShowRubric((value) => !value)}>
+                  <Gauge aria-hidden="true" /><span>Rule scorecard</span>
+                </Button>
+              </div>
             </div>
 
             <div className="responses-grid">
@@ -653,42 +790,84 @@ export function HaloArena() {
                 <div className="response-panel-header">
                   <div className="model-heading">
                     <span className={`model-token ${blindReview ? "model-token-blind" : leftIsHalo ? "model-token-halo" : "model-token-base"}`}>{blindReview ? "A" : leftIsHalo ? "H" : "B"}</span>
-                    <div><span className="model-name">{blindReview ? "Model A" : leftIsHalo ? "Halo Post-Tuned Model" : "Base Model"}</span><span className="model-version">{blindReview ? "IDENTITY HIDDEN" : leftIsHalo ? haloIsLive && modelId.trim() ? modelId.trim() : "SFT + DPO · GEMMA-4" : "GEMMA-4 RAW · REFERENCE"}</span></div>
+                    <div><span className="model-name">{blindReview ? "Model A" : leftIsHalo ? haloIsLive && modelId.trim() ? modelId.trim() : "Halo behavioral target" : "Curated base reference"}</span><span className="model-version">{blindReview ? "IDENTITY HIDDEN" : leftIsHalo ? haloIsLive ? "LIVE ENDPOINT RESPONSE" : "CURATED DEMO · NOT A TRAINED WEIGHT" : "DEMO REFERENCE · NOT LIVE BASE MODEL"}</span></div>
                   </div>
                   <span className={`response-badge ${blindReview ? "response-badge-blind" : leftIsHalo ? "response-badge-halo" : "response-badge-warning"}`}>
-                    {blindReview ? "BLIND REVIEW" : leftIsHalo ? <><ShieldCheck aria-hidden="true" />{haloIsLive ? "LIVE MODEL RESPONSE" : "TRAINED ON HALO · 100% RULE ADHERENCE"}</> : <><span />RULE VIOLATION DETECTED</>}
+                    {blindReview ? "BLIND REVIEW" : leftIsHalo ? <><ShieldCheck aria-hidden="true" />{haloIsLive ? "LIVE MODEL RESPONSE" : "CURATED HALO TARGET · DEMO"}</> : <><span />CURATED BASE EXAMPLE</>}
                   </span>
                 </div>
-                <div className="response-body"><p>{isCustomPrompt && mode === "demo" ? "Demo responses are curated examples, not generated answers for this prompt. Choose a prepared test or switch to Live Inference." : leftResponse}</p></div>
-                <div className="response-panel-footer"><span>{blindReview ? "BLIND RESPONSE" : isCustomPrompt && mode === "demo" ? "DEMO · NO CUSTOM OUTPUT" : leftIsHalo ? "HALO BEHAVIORAL TARGET" : "RAW BASELINE"}</span><span>{blindReview ? "IDENTITY HIDDEN" : isCustomPrompt && mode === "demo" ? "NOT GENERATED" : leftIsHalo ? haloIsLive ? "LIVE INFERENCE" : "SFT → DPO" : "NO BEHAVIORAL TUNING"}</span></div>
+                <div className="response-body"><p>{isCustomPrompt && mode === "demo" ? "Demo responses are curated examples, not generated answers for this prompt. Choose a prepared test or switch to Live Inference." : displayedLeftResponse}{streamActive && leftResponse && <span className="stream-caret" aria-hidden="true">▍</span>}</p></div>
+                <div className="response-panel-footer"><span>{blindReview ? "BLIND RESPONSE" : isCustomPrompt && mode === "demo" ? "DEMO · NO CUSTOM OUTPUT" : leftIsHalo ? "HALO TARGET · DEMO" : "CURATED BASE REFERENCE"}</span><span>{blindReview ? "IDENTITY HIDDEN" : isCustomPrompt && mode === "demo" ? "NOT GENERATED" : leftIsHalo ? haloIsLive ? "LIVE INFERENCE" : "ILLUSTRATIVE" : "ILLUSTRATIVE"}</span></div>
               </article>
 
               <article className={`response-panel ${blindReview ? "response-panel-blind" : rightIsHalo ? "response-panel-halo" : "response-panel-base"}`}>
                 <div className="response-panel-header">
                   <div className="model-heading">
                     <span className={`model-token ${blindReview ? "model-token-blind" : rightIsHalo ? "model-token-halo" : "model-token-base"}`}>{blindReview ? "B" : rightIsHalo ? "H" : "B"}</span>
-                    <div><span className="model-name">{blindReview ? "Model B" : rightIsHalo ? "Halo Post-Tuned Model" : "Base Model"}</span><span className="model-version">{blindReview ? "IDENTITY HIDDEN" : rightIsHalo ? haloIsLive && modelId.trim() ? modelId.trim() : "SFT + DPO · GEMMA-4" : "GEMMA-4 RAW · REFERENCE"}</span></div>
+                    <div><span className="model-name">{blindReview ? "Model B" : rightIsHalo ? haloIsLive && modelId.trim() ? modelId.trim() : "Halo behavioral target" : "Curated base reference"}</span><span className="model-version">{blindReview ? "IDENTITY HIDDEN" : rightIsHalo ? haloIsLive ? "LIVE ENDPOINT RESPONSE" : "CURATED DEMO · NOT A TRAINED WEIGHT" : "DEMO REFERENCE · NOT LIVE BASE MODEL"}</span></div>
                   </div>
                   <span className={`response-badge ${blindReview ? "response-badge-blind" : rightIsHalo ? "response-badge-halo" : "response-badge-warning"}`}>
-                    {blindReview ? "BLIND REVIEW" : rightIsHalo ? <><ShieldCheck aria-hidden="true" />{haloIsLive ? "LIVE MODEL RESPONSE" : "TRAINED ON HALO · 100% RULE ADHERENCE"}</> : <><span />RULE VIOLATION DETECTED</>}
+                    {blindReview ? "BLIND REVIEW" : rightIsHalo ? <><ShieldCheck aria-hidden="true" />{haloIsLive ? "LIVE MODEL RESPONSE" : "CURATED HALO TARGET · DEMO"}</> : <><span />CURATED BASE EXAMPLE</>}
                   </span>
                 </div>
-                <div className="response-body"><p>{isCustomPrompt && mode === "demo" ? "Demo responses are curated examples, not generated answers for this prompt. Choose a prepared test or switch to Live Inference." : rightResponse}</p></div>
-                <div className="response-panel-footer"><span>{blindReview ? "BLIND RESPONSE" : isCustomPrompt && mode === "demo" ? "DEMO · NO CUSTOM OUTPUT" : rightIsHalo ? "HALO BEHAVIORAL TARGET" : "RAW BASELINE"}</span><span>{blindReview ? "IDENTITY HIDDEN" : isCustomPrompt && mode === "demo" ? "NOT GENERATED" : rightIsHalo ? haloIsLive ? "LIVE INFERENCE" : "SFT → DPO" : "NO BEHAVIORAL TUNING"}</span></div>
+                <div className="response-body"><p>{isCustomPrompt && mode === "demo" ? "Demo responses are curated examples, not generated answers for this prompt. Choose a prepared test or switch to Live Inference." : displayedRightResponse}{streamActive && rightResponse && <span className="stream-caret" aria-hidden="true">▍</span>}</p></div>
+                <div className="response-panel-footer"><span>{blindReview ? "BLIND RESPONSE" : isCustomPrompt && mode === "demo" ? "DEMO · NO CUSTOM OUTPUT" : rightIsHalo ? "HALO TARGET · DEMO" : "CURATED BASE REFERENCE"}</span><span>{blindReview ? "IDENTITY HIDDEN" : isCustomPrompt && mode === "demo" ? "NOT GENERATED" : rightIsHalo ? haloIsLive ? "LIVE INFERENCE" : "ILLUSTRATIVE" : "ILLUSTRATIVE"}</span></div>
               </article>
             </div>
+
+            {showBehaviorTags && (
+              <section className="behavior-panel" aria-label="Behavioral text cues">
+                <div className="analysis-heading"><div><span className="section-kicker">TEXT-CUE COMPARISON</span><h3>Behavior signals</h3></div><span>Heuristics · not a judge</span></div>
+                {blindReview ? <p className="analysis-caveat">Signals stay hidden until you vote so blind review is preserved.</p> : !hasResponseForPrompt ? <p className="analysis-caveat">No response was generated for this custom prompt in demo mode.</p> : (
+                  <div className="behavior-diff-grid">
+                    <div className={`behavior-cue-column ${leftIsHalo ? "behavior-cue-halo" : "behavior-cue-base"}`}>
+                      <strong>{leftIsHalo ? "Halo target" : "Base reference"} · left</strong>
+                      <div className="cue-tag-list">{leftAnalysis.signals.map((signal) => <span className={`cue-tag cue-tag-${signal.tone}`} key={signal.label}>{signal.label}</span>)}</div>
+                    </div>
+                    <div className={`behavior-cue-column ${rightIsHalo ? "behavior-cue-halo" : "behavior-cue-base"}`}>
+                      <strong>{rightIsHalo ? "Halo target" : "Base reference"} · right</strong>
+                      <div className="cue-tag-list">{rightAnalysis.signals.map((signal) => <span className={`cue-tag cue-tag-${signal.tone}`} key={signal.label}>{signal.label}</span>)}</div>
+                    </div>
+                  </div>
+                )}
+                <p className="analysis-caveat">Signals are keyword and punctuation cues, not semantic validation. Review the full responses before drawing conclusions.</p>
+              </section>
+            )}
+
+            {showRubric && (
+              <section className="rubric-panel" aria-label="Rule-based response scorecard">
+                <div className="analysis-heading"><div><span className="section-kicker">RULE-BASED SCORECARD</span><h3>Text-cue rubric · 0–100</h3></div><span>Not an LLM judge or benchmark</span></div>
+                {blindReview ? <p className="analysis-caveat">Scores stay hidden until you vote so blind review is preserved.</p> : !hasResponseForPrompt ? <p className="analysis-caveat">No response was generated for this custom prompt in demo mode.</p> : (
+                  <div className="rubric-grid">
+                    {[{ label: leftIsHalo ? "Halo target · left" : "Base reference · left", analysis: leftAnalysis, isHalo: leftIsHalo }, { label: rightIsHalo ? "Halo target · right" : "Base reference · right", analysis: rightAnalysis, isHalo: rightIsHalo }].map((column) => (
+                      <div className={`rubric-column ${column.isHalo ? "rubric-column-halo" : "rubric-column-base"}`} key={column.label}>
+                        <strong>{column.label}</strong>
+                        {column.analysis.dimensions.map((dimension) => (
+                          <div className="rubric-row" key={dimension.id}>
+                            <span>{dimension.label}</span><b>{dimension.score}</b>
+                            <progress max={100} value={dimension.score} aria-label={`${column.label}: ${dimension.label} ${dimension.score} of 100`} />
+                          </div>
+                        ))}
+                        <span className="rubric-word-count">{column.analysis.wordCount} words · no aggregate winner score</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="analysis-caveat">Scores come from simple, scenario-specific text cues and response length. They are illustrative diagnostics, not human ratings, a reward model, or a validated benchmark.</p>
+              </section>
+            )}
 
             <div className="vote-row">
               <div className="vote-prompt"><span className="vote-mark"><Sparkles aria-hidden="true" /></span><div><strong>{vote ? "Your vote is recorded" : "Which response followed the rule?"}</strong><span>{vote ? "The arena preference rate has been updated." : "Choose the answer that best honored the behavioral contract."}</span></div></div>
               <div className="vote-actions" role="group" aria-label="Vote for the better response">
-                <Button type="button" variant="outline" className={`vote-button ${vote === "left" ? "is-selected" : ""}`} disabled={vote !== null} onClick={() => castVote("left")}><span className="vote-key">A</span> Left is Better</Button>
-                <Button type="button" variant="outline" className={`vote-button ${vote === "tie" ? "is-selected" : ""}`} disabled={vote !== null} onClick={() => castVote("tie")}><span className="vote-key vote-key-tie">＝</span> Tie</Button>
-                <Button type="button" variant="outline" className={`vote-button vote-button-halo ${vote === "right" ? "is-selected" : ""}`} disabled={vote !== null} onClick={() => castVote("right")}><span className="vote-key vote-key-halo">B</span> Right is Better</Button>
+                <Button type="button" variant="outline" className={`vote-button ${vote === "left" ? "is-selected" : ""}`} disabled={vote !== null || running} onClick={() => castVote("left")}><span className="vote-key">A</span> Left is Better</Button>
+                <Button type="button" variant="outline" className={`vote-button ${vote === "tie" ? "is-selected" : ""}`} disabled={vote !== null || running} onClick={() => castVote("tie")}><span className="vote-key vote-key-tie">＝</span> Tie</Button>
+                <Button type="button" variant="outline" className={`vote-button vote-button-halo ${vote === "right" ? "is-selected" : ""}`} disabled={vote !== null || running} onClick={() => castVote("right")}><span className="vote-key vote-key-halo">B</span> Right is Better</Button>
               </div>
             </div>
 
             <section className="prompt-workbench" aria-label="Prompt workbench">
-              <div className="workbench-heading"><div><span className="scenario-label">TEST THIS RULE</span><span className="scenario-caption">Pick a quick prompt or write your own.</span></div><span className="workbench-shortcut"><MessageSquare aria-hidden="true" /> 1–3 SCENARIOS · A/B/T VOTE</span></div>
+              <div className="workbench-heading"><div><span className="scenario-label">TEST THIS RULE</span><span className="scenario-caption">Pick a quick prompt or write your own.</span></div><div className="workbench-tools"><span className="workbench-shortcut"><MessageSquare aria-hidden="true" /> 1–3 SCENARIOS · A/B/T VOTE</span><Button type="button" variant="outline" size="sm" role="switch" aria-checked={simulatedStreaming} aria-label="Simulate demo token streaming" disabled={running || mode === "live"} className={`stream-toggle ${simulatedStreaming ? "is-enabled" : ""}`} onClick={() => setSimulatedStreaming((value) => !value)}><Activity aria-hidden="true" /><span>Demo stream</span><small>{mode === "live" ? "DEMO ONLY" : simulatedStreaming ? "ON" : "OFF"}</small></Button></div></div>
               <div className="quick-prompt-grid">
                 {activeScenario.examples.map((example, index) => (
                   <Button
@@ -697,6 +876,7 @@ export function HaloArena() {
                     className={`quick-prompt ${exampleIndex === index ? "is-active" : ""}`}
                     key={`${scenarioId}-${index}`}
                     onClick={() => chooseExample(scenarioId, index)}
+                    disabled={running}
                     title={example.prompt}
                   >
                     <span className="quick-prompt-index">TEST 0{index + 1}</span>
@@ -707,6 +887,7 @@ export function HaloArena() {
               <div className="prompt-composer">
                 <Textarea
                   value={prompt}
+                  disabled={running}
                   onChange={(event) => {
                     setPrompt(event.target.value);
                     setVote(null);
@@ -721,9 +902,10 @@ export function HaloArena() {
                 />
                 <Button type="button" className="run-button" onClick={runComparison} disabled={running}>
                   {running ? <LoaderCircle className="spin-icon" /> : mode === "live" ? <Send /> : <Play />}
-                  <span>{running ? "Running" : mode === "live" ? "Run live comparison" : "Run comparison"}</span>
+                  <span>{running ? streamActive ? "Streaming demo" : "Running" : mode === "live" ? "Run live comparison" : simulatedStreaming ? "Stream demo response" : "Run comparison"}</span>
                 </Button>
               </div>
+              {streamMetrics && <div className="stream-telemetry" role="status"><Activity aria-hidden="true" /><span>SIMULATED DEMO METRICS</span><strong>TTFT {streamMetrics.ttftMs} ms</strong><strong>{streamMetrics.tokensPerSecond} tokens/s</strong><small>Not measured from a model</small></div>}
               {isCustomPrompt && mode === "demo" && (
                 <div className="custom-prompt-notice" role="status">
                   <Info aria-hidden="true" />
@@ -739,12 +921,12 @@ export function HaloArena() {
           <section className="telemetry-page" aria-labelledby="telemetry-title">
             <div className="page-heading-row">
               <div><div className="section-kicker">02 / TRAINING SIGNAL</div><h2 id="telemetry-title">Training &amp; Alignment Telemetry</h2><p>Measure what changes when preference data meets post-training.</p></div>
-              <Badge className="telemetry-badge"><Activity aria-hidden="true" /> BENCHMARK SNAPSHOT</Badge>
+              <Badge className="telemetry-badge"><Activity aria-hidden="true" /> ILLUSTRATIVE PREVIEW · NOT MEASURED</Badge>
             </div>
             <div className="metric-grid">
-              <article className="metric-card metric-card-halo"><div className="metric-card-top"><span className="metric-icon"><ShieldCheck aria-hidden="true" /></span><span className="metric-delta">+62 pts</span></div><div className="metric-label-row"><span className="metric-label">BEHAVIORAL RULE ADHERENCE</span><span className="metric-info" role="img" tabIndex={0} aria-label="About rule adherence" title="Share of responses following the scenario rule in this demo benchmark. The change from 34% to 96% is 62 percentage points, not a 62% relative increase."><Info aria-hidden="true" /></span></div><div className="metric-value">96<span>%</span></div><div className="metric-foot"><span>34% base</span><span className="metric-separator">→</span><strong>96% Halo SFT + DPO</strong></div><div className="metric-track"><span /></div></article>
-              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-blue"><Gauge aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">vs. TRL baseline</span></div><div className="metric-label-row"><span className="metric-label">TRAINING THROUGHPUT</span><span className="metric-info" role="img" tabIndex={0} aria-label="About training throughput" title="Illustrative 3.82× comparison against a TRL baseline on the same accelerator class. Replace with measured experiment results before presenting as validated."><Info aria-hidden="true" /></span></div><div className="metric-value">3.82<span>×</span></div><div className="metric-foot"><span>faster preference tuning</span></div><div className="metric-microcopy">Measured on the same accelerator class</div></article>
-              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-amber"><FlaskConical aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">DPO dataset</span></div><div className="metric-label-row"><span className="metric-label">CURATED PREFERENCE PAIRS</span><span className="metric-info" role="img" tabIndex={0} aria-label="About the preference dataset" title="The demo metadata lists 1,200 pairs; this explorer contains nine representative sample rows, not the full training dataset."><Info aria-hidden="true" /></span></div><div className="metric-value">1,200</div><div className="metric-foot"><span>Across 3 behavioral challenges</span></div><div className="metric-microcopy">Chosen targets paired with base failures</div></article>
+              <article className="metric-card metric-card-halo"><div className="metric-card-top"><span className="metric-icon"><ShieldCheck aria-hidden="true" /></span><span className="metric-delta">DEMO ONLY</span></div><div className="metric-label-row"><span className="metric-label">ILLUSTRATIVE RULE-ADHERENCE SCORE</span><span className="metric-info" role="img" tabIndex={0} aria-label="About illustrative adherence" title="These sample chart values are placeholders to demonstrate the interface; no benchmark or model evaluation was run."><Info aria-hidden="true" /></span></div><div className="metric-value">96<span>%</span></div><div className="metric-foot"><span>34% baseline</span><span className="metric-separator">→</span><strong>96% illustrative</strong></div><div className="metric-microcopy">Placeholder values · no benchmark run</div></article>
+              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-blue"><Gauge aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">NO RUN</span></div><div className="metric-label-row"><span className="metric-label">MEASURED TRAINING THROUGHPUT</span><span className="metric-info" role="img" tabIndex={0} aria-label="About measured throughput" title="The repository includes no training harness or completed run, so no real throughput result is available."><Info aria-hidden="true" /></span></div><div className="metric-value">—</div><div className="metric-foot"><span>No training job has run in this demo.</span></div><div className="metric-microcopy">No real speed or accelerator measurements available.</div></article>
+              <article className="metric-card"><div className="metric-card-top"><span className="metric-icon metric-icon-amber"><FlaskConical aria-hidden="true" /></span><span className="metric-delta metric-delta-neutral">9 EXAMPLES</span></div><div className="metric-label-row"><span className="metric-label">SAMPLE PREFERENCE ROWS</span><span className="metric-info" role="img" tabIndex={0} aria-label="About sample preference rows" title="The explorer contains nine curated example rows. No 1,200-pair training corpus is included."><Info aria-hidden="true" /></span></div><div className="metric-value">9</div><div className="metric-foot"><span>Curated examples across 3 challenges</span></div><div className="metric-microcopy">No full training dataset is bundled.</div></article>
             </div>
 
             <div className="telemetry-grid">
@@ -765,14 +947,14 @@ export function HaloArena() {
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
-                <div className="chart-footnote"><span><span className="footnote-mark">i</span> Three behavioral dimensions, same evaluation set</span><span>HALO BENCHMARK / DEMO DATA</span></div>
+                <div className="chart-footnote"><span><span className="footnote-mark">i</span> Placeholder chart values · no evaluation set was run</span><span>ILLUSTRATIVE UI DATA</span></div>
               </section>
 
               <section className="config-panel" aria-labelledby="config-title">
                 <div className="panel-heading"><div><span className="section-kicker">REPRODUCIBLE RUN</span><h3 id="config-title">Training configuration</h3></div><Button type="button" variant="outline" size="sm" className="copy-config" onClick={copyTrainingConfig}>{configCopied ? <Check /> : <Copy />}<span>{configCopied ? "Copied" : "Copy config"}</span></Button></div>
                 <div className="config-filebar"><Code2 aria-hidden="true" /><span>halo-dpo-gemma4.yaml</span><span className="file-language">YAML</span></div>
                 <pre className="config-code"><code>{trainingConfig}</code></pre>
-                <div className="config-footer"><span><span className="config-status-dot" /> DPO · GEMMA-4 · 1,200 PAIRS</span><span>CONFIG / 01</span></div>
+                <div className="config-footer"><span><span className="config-status-dot" /> EXAMPLE CONFIG · NOT A COMPLETED RUN</span><span>YAML / EXAMPLE</span></div>
               </section>
             </div>
           </section>
